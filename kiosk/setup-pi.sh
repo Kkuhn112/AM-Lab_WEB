@@ -29,11 +29,13 @@ if ! python3 -m venv --help >/dev/null 2>&1; then sudo apt-get install -y python
 [ -x "$VENV/bin/python3" ] || python3 -m venv "$VENV"
 "$VENV/bin/pip" install --quiet --upgrade icalendar recurring-ical-events
 
-echo "• Scheduling git pull every 10 min…"
+echo "• Scheduling git pull every 10 min, browser refresh nightly…"
 # (The calendar is re-read every 5 min by the display itself — start-kiosk.sh —
 #  so an older separate calendar cron job is removed here.)
-( crontab -l 2>/dev/null | grep -v -e 'am-lab-update' -e 'am-lab-calendar' ; \
-  echo "*/10 * * * * $SITE_DIR/kiosk/update.sh # am-lab-update" ) | crontab -
+# Also a nightly browser restart at 4:30 AM (browser only — no reboot, no login).
+( crontab -l 2>/dev/null | grep -v -e 'am-lab-update' -e 'am-lab-calendar' -e 'am-lab-browser' ; \
+  echo "*/10 * * * * $SITE_DIR/kiosk/update.sh # am-lab-update" ; \
+  echo "30 4 * * * $SITE_DIR/kiosk/restart-browser.sh # am-lab-browser-restart" ) | crontab -
 
 if [ ! -s "$HOME/.config/am-lab/calendar-url" ]; then
   echo

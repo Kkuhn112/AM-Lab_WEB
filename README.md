@@ -93,6 +93,25 @@ On boot, the Pi does the following:
 - Opens Chromium full-screen in kiosk mode with the cursor hidden.
 - Runs `git pull` every 10 minutes. The page reloads every hour (`kiosk.reloadMinutes`), so anything pushed to GitHub shows up on the TV automatically.
 - Reads the lab-hours Google Calendar every 5 minutes, if one is connected. `setup-pi.sh` offers to connect it; to connect it later, run `bash kiosk/set-calendar.sh`. The calendar link is stored only on the Pi. See [CALENDAR.md](CALENDAR.md).
+- Restarts **only the browser** at 4:30 AM each night, to clear memory that builds up over weeks of running. There's no reboot and no login, and the screen is back within seconds.
+
+### Running unattended for weeks
+The display recovers from problems on its own:
+- **A video that stalls or errors** is skipped after 15 seconds.
+- **If nothing can be shown,** the player retries every 30 seconds.
+- **If the panel shows nothing new for 5 minutes,** the player restarts, and if that doesn't help, the page reloads.
+- **If the local web server stops,** it restarts within 5 seconds.
+
+Everything it does is written to the log:
+```bash
+tail -n 50 ~/.cache/am-lab/display.log
+```
+Lines starting with `page:` are media problems; each problem is logged at most once an hour. If the panel ever looks wrong, check this file first.
+
+To turn off the nightly browser restart:
+```bash
+crontab -l | grep -v am-lab-browser | crontab -
+```
 
 ### Portrait (9:16) screens
 The layout follows the screen's orientation automatically:

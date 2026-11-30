@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parent
 CONF_DIR = Path(os.environ.get("AMLAB_CONFIG_DIR", Path.home() / ".config" / "am-lab"))
 URL_FILE = CONF_DIR / "calendar-url"
 CAL_SCRIPT = ROOT / "tools" / "gcal_to_schedule.py"
+LOG_LOCK = threading.Lock()
 SETTLE_SECONDS = 5          # ignore files changed this recently (still copying in)
 CAL_EVERY = int(os.environ.get("AMLAB_CAL_EVERY", 5 * 60))   # seconds
 # Top-panel media lives here, on the machine — not in the repo / on GitHub.
@@ -114,6 +115,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if route == QR_URL + "index.json":
             return self.send_qr_index()
         return super().do_GET()
+
+    # POST /log — one line from the page (media errors, watchdog) → display log
+    def do_POST(self):
+        if self.path.split("?")[0] != "/log":
+            return self.send_error(404)
+        n = min(int(self.headers.get("Content-Length") or 0), 1000)
+        msg = self.rfile.read(n).decode("utf-8", "replace").replace("\n", " ").strip()
+        with LOG_LOCK:
+            print(f"  page:     {time.strftime('%Y-%m-%d %H:%M:%S')} {msg}", flush=True)
+        self.send_response(204)
+        self.end_headers()
 
     def translate_path(self, path):
         clean = urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0])

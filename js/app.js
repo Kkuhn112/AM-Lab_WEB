@@ -319,6 +319,7 @@
   async function loadPlaylist() {
     try {
       const r = await fetch(LOCAL + "index.json", { cache: "no-store" });
+      hasLocalServer = r.ok;
       if (r.ok) {
         const idx = await r.json();
         // ?v=<modified time> on each local file: a file replaced under the same
@@ -353,11 +354,28 @@
   }
   const signature = (items) => JSON.stringify(items.map((x) => [x.src || x.type, x.title, x.caption, x.duration]));
 
+  // Problems are written to the machine's display log (~/.cache/am-lab/display.log)
+  // via the local server, so a blank screen leaves a trail. No-op elsewhere.
+  let hasLocalServer = false;
+  const reported = new Map();           // same message at most once an hour
+  function report(msg) {
+    console.warn("[AM Lab]", msg);
+    const last = reported.get(msg) || 0;
+    if (Date.now() - last < 60 * 60 * 1000) return;
+    reported.set(msg, Date.now());
+    if (hasLocalServer) fetch("log", { method: "POST", body: String(msg).slice(0, 500), keepalive: true }).catch(() => {});
+  }
+  addEventListener("error", (e) => report(`page error: ${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`));
+  addEventListener("unhandledrejection", (e) => report(`page error: ${e.reason}`));
+  const serverUp = () => fetch("index.html", { method: "HEAD", cache: "no-store" }).then((r) => r.ok, () => false);
+
   /* ---------------- Media player ---------------- */
   const Player = (() => {
     const slidesEl = $("slides"), cap = $("stageCaption"), bar = $("stageProgress");
     let items = [];
     let i = -1, current = null, timer = null, failures = 0, gen = 0;
+    let lastShown = Date.now();       // for the watchdog
+    const nameOf = (it) => decodeURIComponent((it.src || it.type || "").split("/").pop().split("?")[0]);
 
     function setCaption(it) {
       cap.classList.add("out");
@@ -402,16 +420,32 @@
           v.muted = true; v.playsInline = true; v.preload = "auto";
           v.loop = items.length === 1 || !!it.duration;
           v.src = it.src;
-          v.addEventListener("canplay", () => { v.play().catch(() => {}); ready(v.duration); }, { once: true });
-          v.addEventListener("error", fail, { once: true });
-          if (!it.duration) {
-            // Full-length video: play every frame to the end, then crossfade the
-            // next slide in over the held last frame (nothing gets cut off).
-            let advanced = false;
-            v.addEventListener("ended", () => {
-              if (!advanced && items.length > 1 && current && current.el === s) { advanced = true; next(); }
-            });
-          }
+          const isCurrent = () => current && current.el === s;
+          let advanced = false;
+          const moveOn = (why) => {
+            if (advanced || !isCurrent()) return;
+            advanced = true;
+            if (why) report(`video ${why}: ${nameOf(it)} — skipping to the next slide`);
+            if (items.length > 1) next(); else show(i);          // single video: reload it
+          };
+          v.addEventListener("canplay", () => { v.play().catch((e) => report(`video won't play: ${nameOf(it)} (${e.name})`)); ready(v.duration); }, { once: true });
+          v.addEventListener("error", () => (isCurrent() ? moveOn(`error ${v.error && v.error.code}`) : fail()));
+          // Full-length video: play every frame to the end, then crossfade the
+          // next slide in over the held last frame (nothing gets cut off).
+          if (!it.duration) v.addEventListener("ended", () => moveOn(""));
+          // Stall guard: if playback stops advancing for 15 s (decoder trouble,
+          // a frame that never decodes), move on instead of freezing forever.
+          let lastT = -1, still = 0;
+          const guard = setInterval(() => {
+            if (!isCurrent()) return;
+            if (v.paused && v.ended) return;
+            if (v.currentTime === lastT) { still += 5; if (still >= 15) { clearInterval(guard); moveOn("stalled"); } }
+            else { lastT = v.currentTime; still = 0; lastShown = Date.now(); }   // playing = progress
+          }, 5000);
+          api = { destroy() {                 // release the decoder now, not "eventually"
+            clearInterval(guard);
+            try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { /* ignore */ }
+          } };
           s.appendChild(v); break;
         }
         case "image": {
@@ -420,6 +454,7 @@
           im.onload = () => (im.decode ? im.decode() : Promise.resolve()).then(() => ready(), () => ready());
           im.onerror = fail;
           im.alt = it.title || ""; im.src = it.src;
+          api = { destroy() { im.removeAttribute("src"); } };
           s.appendChild(im); break;
         }
         case "youtube": {
@@ -427,12 +462,14 @@
           f.src = `https://www.youtube-nocookie.com/embed/${it.id}?autoplay=1&mute=1&controls=0&loop=1&playlist=${it.id}&playsinline=1&rel=0&modestbranding=1`;
           f.allow = "autoplay; encrypted-media"; f.title = it.title || "video";
           f.onload = () => ready();
+          api = { destroy() { f.src = "about:blank"; } };
           s.appendChild(f); break;
         }
         case "iframe": {
           const f = document.createElement("iframe");
           f.src = it.src; f.title = it.title || "animation";
           f.onload = () => ready();
+          api = { destroy() { f.src = "about:blank"; } };
           s.appendChild(f); break;
         }
         default: fail(); return null;
@@ -454,7 +491,7 @@
       function onReady(mediaSeconds) {
         if (done) return; done = true;
         if (my !== gen) { built.api.destroy(); built.el.remove(); return; }
-        failures = 0;
+        failures = 0; lastShown = Date.now();
         const prev = current; current = built;
         // Crossfade: the new slide fades in on top; the old one stays visible
         // underneath, then fades out during the second half (no dip to dark).
@@ -468,12 +505,24 @@
         const secs = it.duration || (it.type === "video" && isFinite(mediaSeconds) ? mediaSeconds : SLIDE_SECONDS);
         progress(items.length > 1 ? secs : 0);
         if (items.length > 1 && !(it.type === "video" && !it.duration)) timer = setTimeout(next, secs * 1000);
+        // Full-length videos advance on "ended"; this is only a safety net in case
+        // "ended" never comes (length + 10 s, or 10 min if the length is unknown).
+        if (it.type === "video" && !it.duration && items.length > 1) {
+          const limit = isFinite(mediaSeconds) && mediaSeconds > 0 ? mediaSeconds + 10 : 600;
+          timer = setTimeout(() => { report(`video never finished: ${nameOf(it)} — skipping`); next(); }, limit * 1000);
+        }
       }
       function onFail() {
         if (done) return; done = true;
-        console.warn("[AM Lab] skipping media item:", it.src || it.type);
+        report(`can't load ${nameOf(it)} — skipped (wrong format? see media/CONVERTING.md)`);
         if (built) { built.api.destroy(); built.el.remove(); }
-        if (++failures >= items.length) return;
+        // Everything failed in a row: don't give up for good — try again in 30 s.
+        if (++failures >= items.length) {
+          report(`none of the ${items.length} media items could be shown — retrying in 30 s`);
+          failures = 0;
+          timer = setTimeout(() => show(i + 1), 30 * 1000);
+          return;
+        }
         timer = setTimeout(() => show(i + 1), 50);
       }
       built = create(it, ready, fail);
@@ -491,8 +540,22 @@
       items = fresh; failures = 0;
       show(0);
     }
+    // Watchdog: if nothing new has made it onto the panel for 5 minutes (and no
+    // single video is legitimately looping), restart the player; if that doesn't
+    // help, reload the page — but only when the local server is answering.
+    let kicks = 0;
+    async function watchdog() {
+      const longest = Math.max(SLIDE_SECONDS, ...items.map((x) => x.duration || 0));
+      if (items.length < 2 || Date.now() - lastShown < Math.max(5 * 60, longest * 3) * 1000) { kicks = 0; return; }
+      if (kicks++ === 0) { report("panel stuck for 5 min — restarting the player"); items = await loadPlaylist(); show(0); return; }
+      if (await serverUp()) { report("panel still stuck — reloading the page"); location.reload(); }
+    }
     return {
-      start: async () => { items = await loadPlaylist(); show(0); setInterval(refresh, 30 * 1000); }
+      start: async () => {
+        items = await loadPlaylist(); show(0);
+        setInterval(refresh, 30 * 1000);
+        setInterval(watchdog, 60 * 1000);
+      }
     };
   })();
 
@@ -504,7 +567,10 @@
   setInterval(refreshSchedule, 60 * 1000);   // cheap local file; the server re-reads the calendar every 5 min
   requestAnimationFrame(() => Player.start());
 
+  // Periodic reload (picks up pulled code). Only when the local server answers —
+  // reloading while it's down would leave the browser on an error page.
   if (root.classList.contains("kiosk") && C.kiosk?.reloadMinutes > 0) {
-    setTimeout(() => location.reload(), C.kiosk.reloadMinutes * 60 * 1000);
+    const tryReload = async () => { if (await serverUp()) location.reload(); else setTimeout(tryReload, 60 * 1000); };
+    setTimeout(tryReload, C.kiosk.reloadMinutes * 60 * 1000);
   }
 })();
