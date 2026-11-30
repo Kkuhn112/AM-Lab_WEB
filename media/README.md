@@ -100,7 +100,7 @@ Set in `js/config.js` under `display`:
 
 A `seconds` value on a `playlist.js` line overrides these for that one item.
 
-Every change of slide is a crossfade. The new slide fades in over the old one, and a video starts fading out about a second before its end while it's still playing, so it never freezes on its last frame.
+Every change of slide is a crossfade. The new slide fades in over the old one. Videos play all the way to their last frame first; the next slide then fades in over that final frame, so nothing is cut off.
 
 ### Getting files onto the Pi: from your laptop, with the screen running
 You don't need to touch the Pi or stop the display. Copy files over the network, and they appear on screen within about 30 seconds, crossfading into the playlist. Deleting or replacing files works the same way. The QR code folder (`~/AM-Lab-QR`) works the same way too.

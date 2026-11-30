@@ -405,14 +405,12 @@
           v.addEventListener("canplay", () => { v.play().catch(() => {}); ready(v.duration); }, { once: true });
           v.addEventListener("error", fail, { once: true });
           if (!it.duration) {
-            // Full-length video: start the crossfade just before the last frame, so
-            // it's still playing while the next slide fades in (no frozen frame).
+            // Full-length video: play every frame to the end, then crossfade the
+            // next slide in over the held last frame (nothing gets cut off).
             let advanced = false;
-            const go = () => { if (!advanced && current && current.el === s) { advanced = true; next(); } };
-            v.addEventListener("timeupdate", () => {
-              if (items.length > 1 && v.duration && v.currentTime >= v.duration - FADE) go();
+            v.addEventListener("ended", () => {
+              if (!advanced && items.length > 1 && current && current.el === s) { advanced = true; next(); }
             });
-            v.addEventListener("ended", go);
           }
           s.appendChild(v); break;
         }
